@@ -2,3 +2,6 @@ OPNsense*
 opnsense-target.qcow2
 output_opnsense
 venv
+*.qcow2
+*.iso
+*.bz

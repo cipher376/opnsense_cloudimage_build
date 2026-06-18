@@ -18,7 +18,7 @@ packer {
     }
   }
 }
-
+ #Achiah376@AM
 source "qemu" "opnsense" {
   iso_url      = "http://localhost:8000/OPNsense-26.1.6-dvd-amd64.iso"
   #.bz  hash 6ba3633d9c0f96d82c792015a45f4b8aac45ea8fa2bdba3c5e534d0c90a4f08c
@@ -31,7 +31,7 @@ source "qemu" "opnsense" {
   
   # VM Configuration
   output_directory = "output_opnsense"
-  disk_size        = "15G"
+  disk_size        = "40G"
   format           = "qcow2"
   headless         = false
   vm_name          = "opnsense-${var.opnsense_version}.qcow2" 
@@ -66,7 +66,6 @@ source "qemu" "opnsense" {
   ssh_username           = "root"
   ssh_password           = var.root_password
   ssh_timeout            = "30m"
-  # ssh_handshake_attempts = "50"  
   ssh_port               = "2222"
   ssh_host               = "localhost"
   
@@ -80,45 +79,40 @@ source "qemu" "opnsense" {
   # ============================================
   # PHASE 1: Installation
   # ============================================
-    # # Log in to the Live ISO installer wizard
-    # "installer<enter>",
-    # "<wait3s>",
-    # "opnsense<enter>",
-    # "<wait5s>",
+    # Log in to the Live ISO installer wizard
+    "installer<enter>",
+    "<wait3s>",
+    "opnsense<enter>",
+    "<wait5s>",
 
-    # # Walk through Guided Disk Installation
-    # "<enter>",      # Accept default Keymap
-    # "<wait3s>",
 
-    # "<enter>",      # Select "Guided Installation"
-    # "<wait5s>",
+    # Walk through Guided Disk Installation
+    "<enter>",      # Accept default Keymap
+    "<wait3s>",
 
-    # "<enter>",      # Select Stripe Virtual device type
-    # "<wait3s>",
+    "<down><enter>",      # Select "Guided Installation"
+    "<wait5s>",
 
-    # " <enter>",     # Select target drive (vtbd0)
-    # "<wait3s>",
+    "<enter>",      
+    "<wait5s>",  # Select target drive (vtbd0)
+
+    "<left><enter>",    
+    # "<wait7s>",
 
     # "y<enter>",     # Confirm destruction of virtual drive data
-    # "<wait270s>",      # Wait for file extraction and installation progress
- 
-    # "<enter>",     # Exit
-    # "<wait3s>",   
+    "<wait270s>",      # Wait for file extraction and installation progress  
 
-    # "<enter>",     # Continue
-    # "<wait3s>",   
-
-    # # Handle Installation Finish Options
-    # "r<enter>", # Move selection down to "Change Root Password"
-    # "<wait3s>",
-    # "${var.root_password}<enter>",
-    # "<wait3s>",
-    # "${var.root_password}<enter>",
-    # "<wait20s>",
-    # "c<enter>",  # Move back up to "Complete Installation and Reboot"
-    # "<wait3s>",
-    # "r<enter>", # Reboot now
-    # "<wait70s>",
+    # Handle Installation Finish Options
+    "r<enter>", # Move selection down to "Change Root Password"
+    "<wait3s>",
+    "${var.root_password}<enter>",
+    "<wait3s>",
+    "${var.root_password}<enter>",
+    "<wait20s>",
+    "c<enter>",  # Move back up to "Complete Installation and Reboot"
+    "<wait3s>",
+    "r<enter>", # Reboot now
+    "<wait70s>",
   #==================Installation Complete=============================
 
 
@@ -282,7 +276,7 @@ source "qemu" "opnsense" {
     "<enter>",
     "   <passwordauth>1</passwordauth>",
     "<enter>",
-    " </ssh>",
+    "  </ssh>",
     "<enter>",
     "EOF",
     "<enter>",
@@ -322,23 +316,18 @@ source "qemu" "opnsense" {
 
     
 
-
   # Temporary stop the firewall 
     "sh -c 'while :; do pfctl -d&&sleep 10; done >/dev/null 2>&1 &' <Enter>",
     "<wait2>",
 
-    
-    "pkg upgrade -fy<enter>",
-    "<wait7m>",
+  # Enable ssh
+    "sysrc openssh_enable=\"YES\"<enter>",
+    "<wait2>",
 
-    "opnsense-update -fk<enter>",
-    "<wait3m>",
-
-  # Start SSH service using OPNsense configctl
-    "configctl openssh restart",
-    "<enter>",
+  # SSH server start
+    "service openssh start <enter>",
     "<wait5>",
-  
+
   # Verify SSH is running
     "sockstat -4l | grep ssh",
     "<enter>",
@@ -355,65 +344,36 @@ source "qemu" "opnsense" {
 build {
   sources = ["source.qemu.opnsense"]
 
-  provisioner "shell" {
+  # Upload the script file
+  provisioner "file" {
+    source      = "scripts/boot-config-mini.sh"
+    destination = "/tmp/boot-config.sh"
+  }
 
+  provisioner "shell" {
     execute_command = "chmod +x {{.Path}}; env {{.Vars}} /bin/sh {{.Path}}"
 
     inline = [
       "sleep 5",
-
-      # 1. Safe System Updates (Using official OPNsense repo wrappers)
+      
+      # Upgrade packages
+      "pkg upgrade -fy",
       "opnsense-update -p",
-
-      # 1. Create the native OPNsense early boot hook directory
-      "mkdir -p /usr/local/etc/rc.syshook.d/start || true",
-
-      # 2. Write the dynamic key-fetching boot script
-      "cat > /usr/local/etc/rc.syshook.d/start/99-ssh-keys << EOF",
-      "#!/bin/sh",
-      "# Ensure the target SSH directory exists with locked-down permissions",
-      "mkdir -p /root/.ssh",
-      "chmod 700 /root/.ssh",
-      "",
-      "# OpenStack takes a moment to assign DHCP. We retry fetching for up to 60 seconds.",
-      "RETRIES=30",
-      "while [ $RETRIES -gt 0 ]; do",
-      "  # Pull the raw text key straight from the EC2-compatible metadata mapping",
-      "  fetch -T 3 -q -o /tmp/ssh_key http://169.254.169.254/latest/meta-data/public-keys/0/openssh-key 2>/dev/null",
-      "  if [ $? -eq 0 ] && [ -s /tmp/ssh_key ]; then",
-      "    cat /tmp/ssh_key >> /root/.ssh/authorized_keys",
-      "    chmod 600 /root/.ssh/authorized_keys",
-      "    rm -f /tmp/ssh_key",
-      "    echo 'Metadata key injected successfully.'",
-      "    break",
-      "  fi",
-      "  RETRIES=$((RETRIES - 1))",
-      "  sleep 2",
-      "done",
-      "EOF",
-
-      # 3. Make the boot hook executable
-      "chmod +x /usr/local/etc/rc.syshook.d/start/99-ssh-keys",
-
-      # 4. Lock down SSH security using CORRECT OPNsense path
-      "sed -i '' 's/#PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config",
-      "sed -i '' 's/#PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config",
-
-      # Enforce fallback lines if they are completely missing
-      "grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config",
-      "grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config",
-
-      # 5. Make the SSH configuration file strictly system-immutable
-      "chflags schg /etc/ssh/sshd_config",
-
-      # 6. Clear traces and maximize compression
-      "rm -rf /tmp/*",
-      "history -c",
+      
+      # Create syshook directory and copy script
+      "mkdir -p /usr/local/etc/rc.syshook.d/start",
+      "cp /tmp/boot-config.sh /usr/local/etc/rc.syshook.d/start/01-boot-config.sh",
+      "chmod +x /usr/local/etc/rc.syshook.d/start/01-boot-config.sh",
+      
+      # Disable SSH from rc.conf
+      "echo 'sshd_enable=\"NO\"' >> /etc/rc.conf",
+      
+      # Cleanup
+      "rm -f /tmp/boot-config.sh",
+      "swapoff -a",
       "dd if=/dev/zero of=/EMPTY bs=1M 2>/dev/null || true",
       "rm -f /EMPTY",
-
-      # Final filesystem sync
-      "sync"
+      "sync",
     ]
   }
 }
